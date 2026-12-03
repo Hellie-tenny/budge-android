@@ -52,7 +52,7 @@ const uid = () => Math.random().toString(36).slice(2, 9)
 const month = monthKey
 const mKey = (off = 0) => { const d = new Date(); d.setDate(15); d.setMonth(d.getMonth() - off); return monthKey(d) }
 const thisMonth = () => mKey(0)
-const net = t => (t.type === 'in' ? t.amount : t.type === 'out' || t.type === 'sv' ? -t.amount : 0)
+const net = t => (t.type === 'in' ? t.amount : t.type === 'out' ? -t.amount : 0) // money set aside for a goal stays in the account
 const tint = (t, c) => (t.type === 'out' ? c.color : t.type === 'in' ? '#42a542' : t.type === 'sv' ? '#f59f00' : '#3d7ddd')
 const dayLabel = iso => {
   const d = new Date(iso), n = new Date(), y = new Date(); y.setDate(n.getDate() - 1)
@@ -137,7 +137,7 @@ function Donut({ data }) {
 
 function Home({ pockets, txs, budgets, biz, setTab, onAccount, loanCard }) {
   const { get } = useCats()
-  const total = pockets.reduce((a, p) => a + p.balance, 0)
+  const total = pockets.reduce((a, p) => a + p.balance, 0), reserved = pockets.reduce((a, p) => a + p.reserved, 0)
   const m = txs.filter(t => month(t.date) === thisMonth())
   const inc = m.filter(t => t.type === 'in' && t.note !== 'Opening balance' && !t.loanId).reduce((a, t) => a + t.amount, 0) // an account's opening balance and loan money are not income
   const spent = m.filter(t => t.type === 'out' && !t.loanId)
@@ -153,12 +153,13 @@ function Home({ pockets, txs, budgets, biz, setTab, onAccount, loanCard }) {
       <section data-tour="balance" className="pt-1 lg:order-1 lg:col-span-2">
         <p className="text-sm text-slate-500">{biz ? 'Business balance' : 'Total balance'}</p>
         <p className="text-5xl font-bold leading-tight tracking-tight">{mk(total)}</p>
+        {reserved > 0 && <p className="mt-1 text-sm text-slate-500"><span className="font-semibold text-amber-500">🔒 {mk(reserved)}</span> set aside for goals · <span className="font-semibold">{mk(total - reserved)}</span> available</p>}
         <p className="mt-1 text-sm text-slate-500"><span className="font-semibold text-up">+{mk(inc)}</span> in · <span className="font-semibold">-{mk(out)}</span> out this month</p>
         {biz && <p className="mt-1 text-sm text-slate-500">Profit this month: <span className={'font-semibold ' + (inc >= out ? 'text-up' : 'text-down')}>{mk(inc - out)}</span></p>}
         {limit > 0 && <p className="mt-3 inline-block rounded-full bg-azure/10 px-3 py-1.5 text-sm font-medium text-azure">{used >= limit ? 'Budget used up for this month' : `${mk((limit - used) / left)} a day to stay on budget`}</p>}
       </section>
       <Card className="py-2 lg:order-3">
-        {pockets.map((p, i) => <div key={p.id} className="flex items-center gap-3 py-3"><span className="h-3 w-3 rounded-full" style={{ background: PC[i % 5] }} /><span className="flex-1">{p.name}</span><span className="font-semibold">{mk(p.balance)}</span></div>)}
+        {pockets.map((p, i) => <div key={p.id} className="flex items-center gap-3 py-3"><span className="h-3 w-3 rounded-full" style={{ background: PC[i % 5] }} /><span className="flex-1">{p.name}</span><span className="text-right"><span className="block font-semibold">{mk(p.balance)}</span>{p.reserved > 0 && <span className="block text-xs text-amber-500">🔒 {mk(p.reserved)} set aside · {mk(p.available)} free</span>}</span></div>)}
         {biz && !pockets.length && <p className="py-3 text-sm text-slate-500">Add an account for your business money, like a till, a bank account or mobile money. Then record sales and expenses.</p>}
         <button onClick={onAccount} className="w-full border-t border-black/5 pt-3 text-left text-sm font-semibold text-azure dark:border-white/5">+ Add account</button>
       </Card>
@@ -531,6 +532,7 @@ function AddSheet({ pockets, txs, edit, onSave, onNewCat, onClose }) {
       </>}
       {type === 'tr' && pocket === to && <p className="text-sm text-down">Pick two different accounts.</p>}
       {day > today && <p className="text-sm text-down">Pick today or an earlier date.</p>}
+      {!edit && type !== 'in' && Number(amount) > (pockets.find(p => p.name === pocket)?.available ?? Infinity) && <p className="text-sm text-amber-500">🔒 Part of this is money you set aside for goals in {pocket}.</p>}
       <Save off={bad} onClick={save}>{edit ? 'Save changes' : type === 'out' ? 'Save expense' : type === 'in' ? 'Save income' : 'Transfer'}</Save>
     </Sheet>
   )
@@ -600,12 +602,14 @@ function ManageCats({ onAdd, onEdit, onDrop, onClose }) {
 
 function FundSheet({ goal, pockets, onSave, onClose }) {
   const [amount, setAmount] = useState(''), [pocket, setPocket] = useState(pockets[0].name)
+  const free = pockets.find(p => p.name === pocket)?.available ?? 0, over = Number(amount) > free
   return (
     <Sheet onClose={onClose}>
       <h3 className="text-center font-semibold">Add funds to {goal.name}</h3>
       <Amount value={amount} onChange={setAmount} />
-      <Pick label="Take from" value={pocket} onChange={setPocket} pockets={pockets} />
-      <Save off={!(Number(amount) > 0)} onClick={() => onSave({ id: uid(), type: 'sv', amount: Number(amount), pocket, goalId: goal.id, note: goal.name, category: 'Savings', date: new Date().toISOString() })}>Add to goal</Save>
+      <Pick label="Set aside from" value={pocket} onChange={setPocket} pockets={pockets} />
+      <p className={'text-center text-xs ' + (over ? 'text-down' : 'text-slate-500')}>{over ? `Only ${mk(free)} is free in ${pocket}.` : `${mk(free)} free in ${pocket}. The money stays there, but you can't spend it.`}</p>
+      <Save off={!(Number(amount) > 0) || over} onClick={() => onSave({ id: uid(), type: 'sv', amount: Number(amount), pocket, goalId: goal.id, note: goal.name, category: 'Savings', date: new Date().toISOString() })}>Add to goal</Save>
     </Sheet>
   )
 }

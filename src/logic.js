@@ -71,18 +71,21 @@ const r2 = n => Math.round(n * 100) / 100
 // How one transaction changes one account (accounts are matched by name, as transactions do)
 export const effect = (t, name) => {
   let d = 0
-  if (t.pocket === name) d += t.type === 'in' ? t.amount : -t.amount
+  if (t.pocket === name && t.type !== 'sv') d += t.type === 'in' ? t.amount : -t.amount // money set aside for a goal stays in the account
   if (t.type === 'tr' && t.to === name) d += t.amount
   return d
 }
 export const net = (txs, name) => r2(txs.reduce((a, t) => a + effect(t, name), 0))
+// Money set aside for goals from one account. It is still in the account, but it is not free to spend.
+export const reservedIn = (txs, name) => r2(txs.reduce((a, t) => a + (t.type === 'sv' && t.pocket === name ? t.amount : 0), 0))
 const saving = (txs, goalId) => r2(txs.reduce((a, t) => a + (t.type === 'sv' && t.goalId === goalId ? t.amount : 0), 0))
 
 // Older data stored a running `balance` / `saved`. Those are read as opening = balance - (what the
 // transactions add up to), so every number on screen stays exactly what it was.
 export const withBalances = (pockets, txs) => pockets.map(p => {
   const n = net(txs, p.name), opening = p.opening ?? r2((p.balance ?? 0) - n)
-  return { ...p, opening, balance: r2(opening + n) }
+  const balance = r2(opening + n), reserved = Math.min(Math.max(0, balance), reservedIn(txs, p.name))
+  return { ...p, opening, balance, reserved, available: r2(balance - reserved) }
 })
 export const withSaved = (goals, txs) => goals.map(g => {
   const s = saving(txs, g.id), base = g.base ?? r2((g.saved ?? 0) - s)
@@ -90,7 +93,7 @@ export const withSaved = (goals, txs) => goals.map(g => {
 })
 
 // The stored shapes (no balance / saved fields)
-export const migratePockets = (pockets, txs) => withBalances(pockets, txs).map(({ balance, ...p }) => p)
+export const migratePockets = (pockets, txs) => withBalances(pockets, txs).map(({ balance, reserved, available, ...p }) => p)
 export const migrateGoals = (goals, txs) => withSaved(goals, txs).map(({ saved, ...g }) => g)
 export const migrateData = d => ({ ...d, pockets: migratePockets(d.pockets || [], d.txs || []), goals: migrateGoals(d.goals || [], d.txs || []) })
 export const legacyPockets = ps => ps.some(p => p.opening === undefined || 'balance' in p)
@@ -148,7 +151,7 @@ export const budgetResults = (budgets, byCat) => Object.entries(budgets || {}).f
   .sort((a, b) => b.spent / b.limit - a.spent / a.limit)
 
 // The total balance at the end of a month, worked back from today's total balance.
-export const balanceAtEnd = (txs, now, key) => r2(now - txs.filter(t => monthKey(t.date) > key).reduce((a, t) => a + (t.type === 'in' ? t.amount : t.type === 'out' || t.type === 'sv' ? -t.amount : 0), 0))
+export const balanceAtEnd = (txs, now, key) => r2(now - txs.filter(t => monthKey(t.date) > key).reduce((a, t) => a + (t.type === 'in' ? t.amount : t.type === 'out' ? -t.amount : 0), 0))
 
 // Spending against the budget through the current month. Only categories that have a limit count, as on Home.
 // cum[i] is the total spent by the end of day i + 1; paceToday is where an even spread of the budget would be today.
