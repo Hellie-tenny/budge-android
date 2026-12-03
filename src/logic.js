@@ -119,7 +119,9 @@ export const recurringTxId = (rule, day) => `rec_${rule.id}_${day}`
 // Income and spending leave out transfers, money put into goals, and the opening balance of a new account.
 // Pass only the transactions of one space (Personal or Business).
 
-const isIncome = t => t.type === 'in' && t.note !== 'Opening balance' && !t.loanId // loan money moves balances but is not income
+// Loan money and balance corrections from an audit move an account's balance but are neither income nor spending.
+export const notCounted = t => !!(t.loanId || t.audit)
+const isIncome = t => t.type === 'in' && t.note !== 'Opening balance' && !notCounted(t)
 const total = (list, f = () => true) => r2(list.reduce((a, t) => a + (f(t) ? t.amount : 0), 0))
 const byCategory = list => {
   const m = new Map()
@@ -132,12 +134,12 @@ export const monthName = (key, style = 'long') => new Date(+key.slice(0, 4), +ke
 
 export function monthStats(txs, key, today = new Date()) {
   const inM = txs.filter(t => monthKey(t.date) === key)
-  const income = total(inM, isIncome), outs = inM.filter(t => t.type === 'out' && !t.loanId), spending = total(outs)
+  const income = total(inM, isIncome), outs = inM.filter(t => t.type === 'out' && !notCounted(t)), spending = total(outs)
   const nowKey = monthKey(today), [y, m] = key.split('-').map(Number)
   const days = key === nowKey ? today.getDate() : key < nowKey ? new Date(y, m, 0).getDate() : 0 // days that have passed, for the daily average
   return {
     key, income, spending, net: r2(income - spending), saved: total(inM, t => t.type === 'sv'),
-    count: inM.filter(t => isIncome(t) || (t.type === 'out' && !t.loanId)).length,
+    count: inM.filter(t => isIncome(t) || (t.type === 'out' && !notCounted(t))).length,
     days, avgDaily: days ? r2(spending / days) : 0,
     rate: income > 0 ? Math.round(((income - spending) / income) * 100) : null, // share of the income that was kept
     byCat: byCategory(outs), inCat: byCategory(inM.filter(isIncome)),

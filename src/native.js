@@ -131,3 +131,29 @@ export async function dailyReminder(on, time = '20:00', loggedToday = false, ask
     return true
   } catch { return false }
 }
+
+// "Check your accounts" reminders, once a week on the chosen weekday (0 = Sunday) at 9:00, for the next six weeks (Android app only).
+// Call it again whenever the app opens or an audit is saved: it replaces the old set, so a week in which the person has already
+// checked their accounts (lastAudit, a Date or null) gets no reminder, and after six weeks without opening the app they simply run out.
+// With on = false it just cancels them. It only asks for permission when ask is true. The text carries no amounts or names.
+const AUDIT_IDS = [9201, 9202, 9203, 9204, 9205, 9206]
+export async function auditReminder(on, day = 0, lastAudit = null, ask = false, now = new Date()) {
+  const ln = plugin('LocalNotifications')
+  if (!ln) return false
+  try {
+    await ln.cancel({ notifications: AUDIT_IDS.map(id => ({ id })) })
+    if (!on) return false
+    let p = await ln.checkPermissions()
+    if (ask && /^prompt/.test(p.display)) p = await ln.requestPermissions()
+    if (p.display !== 'granted') return false
+    const notifications = []
+    for (let k = 0; k < 7 * AUDIT_IDS.length + 7 && notifications.length < AUDIT_IDS.length; k++) {
+      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + k, 9, 0, 0)
+      if (at.getDay() !== day || at <= now) continue
+      if (lastAudit && at - lastAudit < 6 * 86400000) continue // already checked this week
+      notifications.push({ id: AUDIT_IDS[notifications.length], title: 'Time to check your accounts', body: 'Does what is in Sprout match what you really have? It only takes a minute.', schedule: { at, allowWhileIdle: true } })
+    }
+    if (notifications.length) await ln.schedule({ notifications })
+    return true
+  } catch { return false }
+}

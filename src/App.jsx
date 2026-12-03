@@ -1,12 +1,12 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, createContext, useContext } from 'react'
 import { mask, hasPin, enablePin, changePin, disablePin, newRecovery, vaultGet, vaultPut, lock, PinPad, PinCheck, LockScreen, PIN_LEN, LOCK_AFTER_MS, REVEAL_MS, REVEAL_ON_UNLOCK, sealBackup, openBackup } from './security.jsx'
-import { loanTx, loggedOn, ymd, monthKey, toISO, dueDates, describeRule, wrapBackup, checkBackup, withBalances, withSaved, migratePockets, migrateGoals, migrateData, legacyPockets, legacyGoals, stampChanges, removedIds, recurringTxId, monthStats, prevMonthKey, monthName, budgetResults, balanceAtEnd, paceSeries } from './logic.js'
+import { loanTx, notCounted, loggedOn, ymd, monthKey, toISO, dueDates, describeRule, wrapBackup, checkBackup, withBalances, withSaved, migratePockets, migrateGoals, migrateData, legacyPockets, legacyGoals, stampChanges, removedIds, recurringTxId, monthStats, prevMonthKey, monthName, budgetResults, balanceAtEnd, paceSeries } from './logic.js'
 import UpdatePrompt from './UpdatePrompt.jsx'
 import AndroidUpdate from './AndroidUpdate.jsx'
 import Logo from './Logo.jsx'
 import { LoansSheet, LoanHomeCard } from './Loans.jsx'
 import { watchUser, signUp, signIn, signInGoogle, signOutUser, deleteAccount, resetPassword, authMessage } from './cloud.js'
-import { isNative, shareFile, onBackButton, exitApp, onAppState, notify, monthReminders, dailyReminder } from './native.js'
+import { isNative, shareFile, onBackButton, exitApp, onAppState, notify, monthReminders, dailyReminder, auditReminder } from './native.js'
 import { createSyncKey, openSyncKey, passphraseProblem, changePassphrase, newRecoveryCode, exportSyncKey, importSyncKey } from './syncCrypto.js'
 import { getMeta, putMeta, deleteCloudData, syncMessage } from './syncCloud.js'
 import { useSync } from './useSync.js'
@@ -39,7 +39,7 @@ const BIZ_CATS = [
   { id: 'b-marketing', name: 'Marketing', color: '#d6336c', kind: 'out', emoji: '📣', space: 'business' },
   { id: 'b-other', name: 'Other', color: '#868e96', kind: 'both', emoji: '🧾', space: 'business' },
 ]
-const SYSTEM = { Savings: { id: 'Savings', name: 'Savings', color: '#f59f00' }, Transfer: { id: 'Transfer', name: 'Transfer', color: '#3d7ddd' }, Loan: { id: 'Loan', name: 'Loan', color: '#7048e8', emoji: '🤝' } }
+const SYSTEM = { Savings: { id: 'Savings', name: 'Savings', color: '#f59f00' }, Transfer: { id: 'Transfer', name: 'Transfer', color: '#3d7ddd' }, Loan: { id: 'Loan', name: 'Loan', color: '#7048e8', emoji: '🤝' }, Unlogged: { id: 'Unlogged', name: 'Unlogged', color: '#868e96', emoji: '❓' }, Audit: { id: 'Audit', name: 'Audit', color: '#868e96', emoji: '🔍' } }
 const EMO = { Food: '🍲', Transport: '🚌', Airtime: '📱', Bills: '💡', Shopping: '🛍️', Health: '💊', Other: '🧾', Salary: '💼', Business: '🏪', Gift: '🎁', Savings: '🎯', Transfer: '🔁' }
 const PALETTE = ['#e8590c', '#1c7ed6', '#9c36b5', '#e03131', '#d6336c', '#2f9e44', '#f59f00', '#0ca678', '#7048e8', '#868e96']
 const QUICK_EMOJI = ['🍲', '🚌', '📱', '💡', '🛍️', '💊', '🎓', '🏠', '🐾', '🎮', '☕', '🧴']
@@ -54,6 +54,11 @@ const mKey = (off = 0) => { const d = new Date(); d.setDate(15); d.setMonth(d.ge
 const thisMonth = () => mKey(0)
 const net = t => (t.type === 'in' ? t.amount : t.type === 'out' ? -t.amount : 0) // money set aside for a goal stays in the account
 const tint = (t, c) => (t.type === 'out' ? c.color : t.type === 'in' ? '#42a542' : t.type === 'sv' ? '#f59f00' : '#3d7ddd')
+const checkedLabel = iso => {
+  if (!iso) return 'never checked'
+  const n = Math.round((new Date(ymd(new Date()) + 'T12:00:00') - new Date(ymd(iso) + 'T12:00:00')) / 86400000)
+  return n <= 0 ? 'checked today' : n === 1 ? 'checked yesterday' : `checked ${n} days ago`
+}
 const dayLabel = iso => {
   const d = new Date(iso), n = new Date(), y = new Date(); y.setDate(n.getDate() - 1)
   return d.toDateString() === n.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
@@ -116,7 +121,7 @@ function TxRow({ t, onDelete, onEdit }) {
       <div className="text-right">
         <p className={'font-semibold ' + (t.type === 'in' ? 'text-up' : t.type === 'out' ? '' : 'text-azure')}>{t.type === 'in' ? '+' : t.type === 'out' ? '-' : ''}{mk(t.amount)}</p>
         {(onDelete || onEdit) && <div className="flex justify-end gap-3 text-xs">
-          {onEdit && t.type !== 'sv' && !t.loanId && <button className="text-azure" onClick={() => onEdit(t)}>Edit</button>}
+          {onEdit && t.type !== 'sv' && !notCounted(t) && <button className="text-azure" onClick={() => onEdit(t)}>Edit</button>}
           {onDelete && <button className="text-down" onClick={() => confirm('Delete this transaction?') && onDelete(t)}>Delete</button>}
         </div>}
       </div>
@@ -135,15 +140,15 @@ function Donut({ data }) {
   )
 }
 
-function Home({ pockets, txs, budgets, biz, setTab, onAccount, loanCard }) {
+function Home({ pockets, txs, budgets, biz, setTab, onAccount, onOpen, loanCard }) {
   const { get } = useCats()
   const total = pockets.reduce((a, p) => a + p.balance, 0), reserved = pockets.reduce((a, p) => a + p.reserved, 0)
   const m = txs.filter(t => month(t.date) === thisMonth())
-  const inc = m.filter(t => t.type === 'in' && t.note !== 'Opening balance' && !t.loanId).reduce((a, t) => a + t.amount, 0) // an account's opening balance and loan money are not income
-  const spent = m.filter(t => t.type === 'out' && !t.loanId)
+  const inc = m.filter(t => t.type === 'in' && t.note !== 'Opening balance' && !notCounted(t)).reduce((a, t) => a + t.amount, 0) // an account's opening balance and loan money are not income
+  const spent = m.filter(t => t.type === 'out' && !notCounted(t))
   const out = spent.reduce((a, t) => a + t.amount, 0)
   const byCat = [...new Set(spent.map(t => t.category))].map(id => ({ id, name: get(id).name, color: get(id).color, value: spent.filter(t => t.category === id).reduce((a, t) => a + t.amount, 0) })).filter(d => d.value > 0).sort((a, b) => b.value - a.value)
-  const lastOut = txs.filter(t => t.type === 'out' && !t.loanId && month(t.date) === mKey(1)).reduce((a, t) => a + t.amount, 0)
+  const lastOut = txs.filter(t => t.type === 'out' && !notCounted(t) && month(t.date) === mKey(1)).reduce((a, t) => a + t.amount, 0)
   const over = Object.entries(budgets).filter(([c, l]) => l > 0 && (byCat.find(d => d.id === c)?.value || 0) > l).map(([c]) => c)
   const limit = Object.values(budgets).reduce((a, b) => a + b, 0)
   const used = Object.entries(budgets).filter(([, l]) => l > 0).reduce((a, [c]) => a + (byCat.find(d => d.id === c)?.value || 0), 0)
@@ -159,7 +164,7 @@ function Home({ pockets, txs, budgets, biz, setTab, onAccount, loanCard }) {
         {limit > 0 && <p className="mt-3 inline-block rounded-full bg-azure/10 px-3 py-1.5 text-sm font-medium text-azure">{used >= limit ? 'Budget used up for this month' : `${mk((limit - used) / left)} a day to stay on budget`}</p>}
       </section>
       <Card className="py-2 lg:order-3">
-        {pockets.map((p, i) => <div key={p.id} className="flex items-center gap-3 py-3"><span className="h-3 w-3 rounded-full" style={{ background: PC[i % 5] }} /><span className="flex-1">{p.name}</span><span className="text-right"><span className="block font-semibold">{mk(p.balance)}</span>{p.reserved > 0 && <span className="block text-xs text-amber-500">🔒 {mk(p.reserved)} set aside · {mk(p.available)} free</span>}</span></div>)}
+        {pockets.map((p, i) => <button key={p.id} onClick={() => onOpen(p.name)} className="flex w-full items-center gap-3 py-3 text-left"><span className="h-3 w-3 rounded-full" style={{ background: PC[i % 5] }} /><span className="flex-1">{p.name}</span><span className="font-semibold">{mk(p.balance)}</span><span className="text-slate-400">›</span></button>)}
         {biz && !pockets.length && <p className="py-3 text-sm text-slate-500">Add an account for your business money, like a till, a bank account or mobile money. Then record sales and expenses.</p>}
         <button onClick={onAccount} className="w-full border-t border-black/5 pt-3 text-left text-sm font-semibold text-azure dark:border-white/5">+ Add account</button>
       </Card>
@@ -183,17 +188,76 @@ function Home({ pockets, txs, budgets, biz, setTab, onAccount, loanCard }) {
   )
 }
 
+const actFold = {} // which month and day containers the person opened or closed; kept while the app is open
+// What was earned and spent in some entries. Opening balances, loan money and audit corrections are neither (same as the reports).
+const sumsOf = items => ({
+  earned: items.filter(t => t.type === 'in' && t.note !== 'Opening balance' && !notCounted(t)).reduce((a, t) => a + t.amount, 0),
+  spent: items.filter(t => t.type === 'out' && !notCounted(t)).reduce((a, t) => a + t.amount, 0),
+})
+const Chev = ({ open }) => <svg viewBox="0 0 24 24" className={'h-5 w-5 shrink-0 text-slate-400 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg>
+
+// Activity is grouped into month containers, each holding day containers. A container shows what was earned and spent in it;
+// tap it to open or close it. The newest month and its newest day start open. While searching, everything is open so no match is hidden.
 function Activity({ txs, onDelete, onEdit }) {
   const { get } = useCats()
-  const [q, setQ] = useState(''), [f, setF] = useState('all')
+  const [q, setQ] = useState(''), [f, setF] = useState('all'), [, redraw] = useState(0), [sel, setSel] = useState(null) // sel: the entry whose options are open
   const list = txs.filter(t => (f === 'all' || t.type === f) && ((t.note || '') + get(t.category).name + t.pocket + (t.to || '')).toLowerCase().includes(q.toLowerCase()))
-  let last = ''
+  const months = []
+  list.forEach(t => { // the list is newest first, so a month or day is always one run of entries
+    const mkey = month(t.date), dkey = ymd(t.date)
+    let m = months[months.length - 1]
+    if (!m || m.key !== mkey) { m = { key: mkey, days: [], items: [] }; months.push(m) }
+    let d = m.days[m.days.length - 1]
+    if (!d || d.key !== dkey) { d = { key: dkey, iso: t.date, items: [] }; m.days.push(d) }
+    d.items.push(t); m.items.push(t)
+  })
+  const searching = q.trim() !== ''
+  const isOpen = (key, dflt) => searching || (actFold[key] ?? dflt)
+  const flip = (key, cur) => { if (searching) return; actFold[key] = !cur; redraw(n => n + 1) }
+  const totals = (items, cls, big) => {
+    const { earned, spent } = sumsOf(items), showIn = f !== 'out' && earned > 0, showOut = f !== 'in' && spent > 0 // nothing is shown for a side that is zero or that a filter leaves out
+    if (!showIn && !showOut) return null
+    return <span className={cls}>{showIn && <span className={'text-up ' + (big ? 'font-semibold' : '')}>+{mk(earned)}</span>}{showOut && <span className={big ? 'font-semibold' : 'text-slate-500'}>-{mk(spent)}</span>}</span>
+  }
   return (
     <div className="lg:max-w-3xl">
       <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search transactions" className={field + ' bg-surface'} />
       <div className="my-3 flex gap-2">{[['all', 'All'], ['in', 'Income'], ['out', 'Expenses']].map(([k, l]) => <button key={k} onClick={() => setF(k)} className={'rounded-full px-4 py-1.5 text-sm font-medium ' + (f === k ? 'bg-azure text-white' : 'bg-surface text-slate-500')}>{l}</button>)}</div>
       {!list.length && <p className="mt-10 text-center text-slate-500">{txs.length ? 'Nothing matches.' : 'No transactions yet. Tap + to add one.'}</p>}
-      {list.map(t => { const l = dayLabel(t.date), head = l !== last; last = l; return <div key={t.id}>{head && <p className="mb-1 mt-4 text-sm font-semibold text-slate-500">{l}</p>}<Card className="py-0.5! mb-2"><TxRow t={t} onDelete={onDelete} onEdit={onEdit} /></Card></div> })}
+      {months.map((m, mi) => {
+        const mOpen = isOpen('m:' + m.key, mi === 0), n = m.items.length
+        return (
+          <div key={m.key} className={mi ? 'border-t border-black/5 dark:border-white/5' : ''}>
+            <button onClick={() => flip('m:' + m.key, mOpen)} aria-expanded={mOpen} className="flex min-h-14 w-full items-center gap-2 py-2 text-left">
+              <Chev open={mOpen} />
+              <span className="min-w-0 flex-1"><span className="block text-base font-semibold">{monthName(m.key)} {m.key.slice(0, 4)}</span><span className="block text-xs text-slate-500">{n} {n === 1 ? 'entry' : 'entries'}</span></span>
+              {totals(m.items, 'flex flex-col items-end text-sm leading-tight', true)}
+            </button>
+            {mOpen && <div className="pb-2">
+              {m.days.map((d, di) => {
+                const dOpen = isOpen('d:' + d.key, mi === 0 && di === 0)
+                return (
+                  <div key={d.key}>
+                    <button onClick={() => flip('d:' + d.key, dOpen)} aria-expanded={dOpen} className="flex min-h-11 w-full items-center gap-2 pl-4 text-left">
+                      <Chev open={dOpen} />
+                      <span className="flex-1 text-sm font-semibold text-slate-500">{dayLabel(d.iso)}</span>
+                      {totals(d.items, 'flex gap-3 text-xs')}
+                    </button>
+                    {dOpen && <Card className="mb-2 py-0.5!"><div className="divide-y divide-black/5 dark:divide-white/5">{d.items.map(t => <button key={t.id} onClick={() => setSel(t)} className="block w-full text-left"><TxRow t={t} /></button>)}</div></Card>}
+                  </div>
+                )
+              })}
+            </div>}
+          </div>
+        )
+      })}
+      {sel && <Sheet onClose={() => setSel(null)}>
+        <h3 className="text-center font-semibold">{sel.type === 'tr' ? 'Transfer' : sel.note || get(sel.category).name}</h3>
+        <p className={'text-center text-3xl font-bold ' + (sel.type === 'in' ? 'text-up' : '')}>{sel.type === 'in' ? '+' : sel.type === 'out' ? '-' : ''}{mk(sel.amount)}</p>
+        <p className="text-center text-sm text-slate-500">{sel.type === 'tr' ? `${sel.pocket} to ${sel.to}` : `${get(sel.category).name} · ${sel.pocket}`} · {niceDate(ymd(sel.date))}</p>
+        {sel.type !== 'sv' && !notCounted(sel) && <Save onClick={() => { const t = sel; setSel(null); onEdit(t) }}>Edit</Save>}
+        <button onClick={() => { if (confirm('Delete this transaction?')) { onDelete(sel); setSel(null) } }} className="w-full rounded-2xl bg-down/10 py-3.5 text-lg font-semibold text-down">Delete</button>
+      </Sheet>}
     </div>
   )
 }
@@ -241,7 +305,7 @@ function Insights({ txs, pockets, budgets, biz, onReport }) {
   const [tip, setTip] = useState(null) // { c: which chart, i: which column } while one is hovered or tapped
   const months = [5, 4, 3, 2, 1, 0].map(o => { const d = new Date(); d.setDate(15); d.setMonth(d.getMonth() - o); return { key: monthKey(d), label: d.toLocaleString('en', { month: 'short' }) } })
   if (!txs.length) return <p className="mt-10 text-center text-slate-500">Add a few transactions and your charts will show up here.</p>
-  const sum = (key, type) => txs.filter(t => month(t.date) === key && t.type === type && !t.loanId && !(type === 'in' && t.note === 'Opening balance')).reduce((a, t) => a + t.amount, 0)
+  const sum = (key, type) => txs.filter(t => month(t.date) === key && t.type === type && !notCounted(t) && !(type === 'in' && t.note === 'Opening balance')).reduce((a, t) => a + t.amount, 0)
   const data = months.map(m => ({ ...m, inc: sum(m.key, 'in'), out: sum(m.key, 'out') }))
   const max = Math.max(1, ...data.flatMap(d => [d.inc, d.out]))
   const total = pockets.reduce((a, p) => a + p.balance, 0)
@@ -393,6 +457,7 @@ function ReportSheet({ txs, pockets, budgets, month: key, biz, onClose }) {
   const { get } = useCats()
   const st = monthStats(txs, key), pv = monthStats(txs, prevMonthKey(key))
   const now = pockets.reduce((a, p) => a + p.balance, 0), partial = key === thisMonth()
+  const fixed = Math.round(txs.filter(t => t.audit && month(t.date) === key).reduce((a, t) => a + (t.type === 'in' ? t.amount : -t.amount), 0) * 100) / 100
   const results = budgetResults(budgets, st.byCat), kept = results.filter(r => !r.over).length
   const name = monthName(key), vs = (a, b) => (b ? `${mk(Math.abs(a - b))} ${a >= b ? 'more' : 'less'} than ${monthName(pv.key, 'short')}` : '')
   const row = (label, value, sub) => <div className="flex items-start justify-between gap-3 py-2"><span className="text-slate-500">{label}</span><span className="text-right"><span className="block font-semibold">{value}</span>{sub && <span className="block text-xs text-slate-500">{sub}</span>}</span></div>
@@ -411,6 +476,7 @@ function ReportSheet({ txs, pockets, budgets, month: key, biz, onClose }) {
           {row('Spending', mk(st.spending), vs(st.spending, pv.spending))}
           {row('Average a day', mk(st.avgDaily), st.days ? `over ${st.days} day${st.days > 1 ? 's' : ''}` : '')}
           {!biz && st.saved > 0 && row('Put into goals', mk(st.saved))}
+          {fixed !== 0 && row('Corrected after audits', (fixed > 0 ? '+' : '-') + mk(Math.abs(fixed)), 'Not counted as income or spending')}
           {row(partial ? 'Balance now' : `Balance at the end of ${name}`, mk(partial ? now : balanceAtEnd(txs, now, key)))}
         </div>
         {st.byCat.length > 0 && <><h4 className="pt-1 font-semibold">Where it went</h4><Bars data={st.byCat.slice(0, 5)} /></>}
@@ -426,7 +492,7 @@ function ReportSheet({ txs, pockets, budgets, month: key, biz, onClose }) {
   )
 }
 
-function Budgets({ budgets, setBudgets, txs, onManage, remind, setRemind, eve, setEve, toggleEve, eveNote }) {
+function Budgets({ budgets, setBudgets, txs, onManage, remind, setRemind, eve, setEve, toggleEve, eveNote, aud, setAud, toggleAud, audNote }) {
   const { active } = useCats()
   const spent = c => txs.filter(t => t.type === 'out' && t.category === c && month(t.date) === thisMonth()).reduce((a, t) => a + t.amount, 0)
   return (
@@ -442,6 +508,14 @@ function Budgets({ budgets, setBudgets, txs, onManage, remind, setRemind, eve, s
           {eve.on && <label className="flex items-center justify-between gap-3"><span className="text-slate-500">Time</span><input type="time" value={eve.time} onChange={e => e.target.value && setEve(v => ({ ...v, time: e.target.value }))} className="rounded-xl bg-paper px-3 py-1.5 text-ink outline-none" /></label>}
           {eve.on && eveNote && <p className="text-xs text-down">{eveNote}</p>}
           {eve.on && <p className="text-xs text-slate-500">Skipped on days you have already logged something, and paused after a week without opening Sprout.</p>}
+        </div>
+      )}
+      {isNative() && (
+        <div className="space-y-2 rounded-2xl bg-surface p-3 text-sm lg:col-span-2">
+          <label className="flex items-center justify-between gap-3"><span>Remind me every week to check my accounts</span><input type="checkbox" checked={aud.on} onChange={e => toggleAud(e.target.checked)} className="h-5 w-5 accent-azure" /></label>
+          {aud.on && <label className="flex items-center justify-between gap-3"><span className="text-slate-500">Day</span><select value={aud.day} onChange={e => setAud(v => ({ ...v, day: Number(e.target.value) }))} className="rounded-xl bg-paper px-3 py-1.5 text-ink outline-none">{['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => <option key={d} value={i}>{d}</option>)}</select></label>}
+          {aud.on && audNote && <p className="text-xs text-down">{audNote}</p>}
+          {aud.on && <p className="text-xs text-slate-500">Skipped if you have already checked your accounts that week.</p>}
         </div>
       )}
       {active('out').map(({ id: c, name, color }) => {
@@ -500,14 +574,14 @@ const Save = ({ onClick, children, off }) => <button disabled={off} onClick={onC
 const Amount = ({ value, onChange }) => <input autoFocus type="number" inputMode="numeric" value={value} onChange={e => onChange(e.target.value)} placeholder="MK 0" className="w-full bg-transparent py-3 text-center text-4xl font-bold outline-none placeholder:text-mist" />
 const Pick = ({ value, onChange, pockets, label }) => <label className="block text-xs text-slate-500">{label}<select value={value} onChange={e => onChange(e.target.value)} className={field + ' mt-1 text-base text-ink'}>{pockets.map(p => <option key={p.id}>{p.name}</option>)}</select></label>
 
-function AddSheet({ pockets, txs, edit, onSave, onNewCat, onClose }) {
+function AddSheet({ pockets, txs, edit, preset, onSave, onNewCat, onClose }) {
   const { pick, get } = useCats()
-  const [type, setType] = useState(edit?.type || 'out'), [amount, setAmount] = useState(edit ? String(edit.amount) : ''), [pocket, setPocket] = useState(edit?.pocket || pockets[0].name), [to, setTo] = useState(edit?.to || (pockets[1] || pockets[0]).name)
-  const [category, setCategory] = useState(() => ((edit && edit.type !== 'tr' && edit.category) || pick('out')[0]?.id || 'Other')), [note, setNote] = useState(edit?.note || ''), [adding, setAdding] = useState(false), [day, setDay] = useState(ymd(edit?.date || new Date()))
+  const [type, setType] = useState(edit?.type || preset?.type || 'out'), [amount, setAmount] = useState(edit ? String(edit.amount) : preset ? String(preset.amount) : ''), [pocket, setPocket] = useState(edit?.pocket || preset?.pocket || pockets[0].name), [to, setTo] = useState(edit?.to || (pockets[1] || pockets[0]).name)
+  const [category, setCategory] = useState(() => ((edit && edit.type !== 'tr' && edit.category) || pick(preset?.type || 'out')[0]?.id || 'Other')), [note, setNote] = useState(edit?.note || ''), [adding, setAdding] = useState(false), [day, setDay] = useState(ymd(edit?.date || preset?.date || new Date()))
   const today = ymd(new Date())
   const bad = !(Number(amount) > 0) || (type === 'tr' && pocket === to) || !day || day > today
   const save = () => onSave({ ...(edit || {}), id: edit?.id || uid(), type, amount: Number(amount), pocket, ...(type === 'tr' ? { to, category: 'Transfer' } : { category, note }), date: toISO(day, edit?.date) })
-  const notes = [...new Set(txs.filter(t => t.type === type && !t.loanId && t.note && t.note !== 'Opening balance').map(t => t.note))].slice(0, 20)
+  const notes = [...new Set(txs.filter(t => t.type === type && !notCounted(t) && t.note && t.note !== 'Opening balance').map(t => t.note))].slice(0, 20)
   const q = note.trim().toLowerCase(), hints = notes.filter(n => n.toLowerCase() !== q && n.toLowerCase().includes(q)).slice(0, 6) // earlier notes, narrowed as you type; shown as chips above the field so the keyboard never covers them
   const opts = pick(type), shown = type !== 'tr' && !opts.some(c => c.id === category) ? [get(category), ...opts] : opts // keep a hidden category visible while editing its transaction
   if (adding) return <Sheet onClose={() => setAdding(false)}><CatForm init={{ kind: type }} fixedKind onCancel={() => setAdding(false)} onSave={c => { onNewCat(c); setCategory(c.id); setAdding(false) }} /></Sheet>
@@ -611,6 +685,74 @@ function FundSheet({ goal, pockets, onSave, onClose }) {
       <p className={'text-center text-xs ' + (over ? 'text-down' : 'text-slate-500')}>{over ? `Only ${mk(free)} is free in ${pocket}.` : `${mk(free)} free in ${pocket}. The money stays there, but you can't spend it.`}</p>
       <Save off={!(Number(amount) > 0) || over} onClick={() => onSave({ id: uid(), type: 'sv', amount: Number(amount), pocket, goalId: goal.id, note: goal.name, category: 'Savings', date: new Date().toISOString() })}>Add to goal</Save>
     </Sheet>
+  )
+}
+
+// The card that opens when an account is tapped on Home: the details and the actions for that account.
+function AccountCard({ pocket: p, onCheck, onCheckAll, onClose }) {
+  const row = (label, value, cls = '') => <div className="flex justify-between py-2"><span className="text-slate-500">{label}</span><span className={'font-semibold ' + cls}>{value}</span></div>
+  return (
+    <Sheet onClose={onClose}>
+      <h3 className="text-center font-semibold">{p.name}</h3>
+      <p className="text-center text-4xl font-bold">{mk(p.balance)}</p>
+      <div className="divide-y divide-black/5 text-sm dark:divide-white/5">
+        {p.reserved > 0 && row('🔒 Set aside for goals', mk(p.reserved), 'text-amber-500')}
+        {p.reserved > 0 && row('Free to spend', mk(p.available))}
+        {row('Last checked', p.auditedAt ? checkedLabel(p.auditedAt).replace('checked ', '') : 'never')}
+      </div>
+      <Save onClick={() => onCheck(p.name)}>Check balance</Save>
+      <button onClick={onCheckAll} className="w-full text-sm font-semibold text-azure">Check all accounts</button>
+    </Sheet>
+  )
+}
+
+// Checks accounts against what the person really has, one at a time. Type the real balance, see the gap and say what it was.
+// A gap is saved as an ordinary 'Unlogged' entry (so it still counts in reports), or as a neutral correction (audit: true)
+// that moves the balance but is not income or spending. Small gaps can be adjusted straight away.
+const AUDIT_SMALL = 500
+function AuditSheet({ pockets, start, onSave, onSeen, onLog, onClose }) {
+  const queue = start ? pockets.filter(p => p.name === start) : pockets
+  const [i, setI] = useState(0), p = queue[i]
+  const next = () => (i + 1 < queue.length ? setI(i + 1) : onClose())
+  if (!p) return <Sheet onClose={onClose}><p className="py-6 text-center text-slate-500">Add an account first.</p></Sheet>
+  return <Sheet onClose={onClose}><AuditStep key={p.id} p={p} step={queue.length > 1 ? `${i + 1} of ${queue.length}` : ''} onNext={next} onSave={onSave} onSeen={onSeen} onLog={onLog} /></Sheet>
+}
+function AuditStep({ p, step, onNext, onSave, onSeen, onLog }) {
+  const today = ymd(new Date())
+  const [real, setReal] = useState(''), [cause, setCause] = useState(''), [day, setDay] = useState(today)
+  const has = real !== '' && Number(real) >= 0
+  const diff = has ? Math.round((Number(real) - p.balance) * 100) / 100 : 0, gap = Math.abs(diff), lost = diff < 0
+  const how = cause || (gap < AUDIT_SMALL ? 'unsure' : '') // a small gap goes straight to a one-tap adjustment
+  const since = p.auditedAt ? `since ${niceDate(ymd(p.auditedAt))}` : 'since you started'
+  const type = lost ? 'out' : 'in', badDay = !day || day > today
+  const adjust = () => { onSave({ id: uid(), type, amount: gap, pocket: p.name, category: 'Audit', note: 'Balance correction', audit: true, date: toISO(day) }, p.name); onNext() }
+  const unlogged = () => { onSave({ id: uid(), type, amount: gap, pocket: p.name, category: 'Unlogged', note: lost ? 'Unlogged spending' : 'Unlogged money in', date: toISO(day) }, p.name); onNext() }
+  const choice = (k, label) => <button key={k} onClick={() => setCause(k)} className={'rounded-xl py-2.5 text-sm font-semibold ' + (how === k ? 'bg-azure text-white' : 'bg-paper text-slate-500')}>{label}</button>
+  return (
+    <>
+      <h3 className="text-center font-semibold">Check {p.name}{step ? ` · ${step}` : ''}</h3>
+      <p className="text-center text-sm text-slate-500">Sprout says you have {mk(p.balance)}{p.reserved > 0 ? `, including ${mk(p.reserved)} set aside for goals` : ''}. How much is really there?</p>
+      <Amount value={real} onChange={v => { setReal(v); setCause('') }} />
+      {has && diff === 0 && <>
+        <p className="text-center text-sm font-semibold text-up">It matches.</p>
+        <Save onClick={() => { onSeen(p.name); onNext() }}>Looks right</Save>
+      </>}
+      {has && diff !== 0 && <>
+        <p className="text-center text-sm"><span className="font-semibold">{mk(gap)}</span> {lost ? 'is missing' : 'more than Sprout shows'}, {since}.</p>
+        <div className="grid grid-cols-2 gap-2">{choice('known', lost ? 'Spending I forgot to log' : 'Money I forgot to log')}{choice('unsure', 'Not sure')}</div>
+        {how !== '' && <label className="block text-xs text-slate-500">When did it happen?<input type="date" value={day} max={today} onChange={e => setDay(e.target.value)} className={field + ' mt-1 text-base text-ink'} /></label>}
+        {how === 'known' && <>
+          <Save off={badDay} onClick={() => onLog({ type, amount: gap, pocket: p.name, date: toISO(day) })}>Log it item by item</Save>
+          <button disabled={badDay} onClick={unlogged} className="w-full text-sm font-semibold text-azure disabled:opacity-40">Save as one unlogged amount</button>
+        </>}
+        {how === 'unsure' && <>
+          {gap >= AUDIT_SMALL && <p className="text-center text-xs text-slate-500">That is a big gap. Look through your recent entries first. You can still adjust it here.</p>}
+          <Save off={badDay} onClick={adjust}>Adjust balance</Save>
+          <p className="text-center text-xs text-slate-500">Saved as a correction. It is not counted as income or spending.</p>
+        </>}
+      </>}
+      {step && <button onClick={onNext} className="w-full text-sm text-slate-500">Skip this account</button>}
+    </>
   )
 }
 
@@ -765,6 +907,7 @@ function PlanSheet({ plan, onSave, onDelete, onClose }) {
 }
 
 const foldState = {} // which lists are open or folded; kept while the app is open
+const listView = { all: false } // whether every list is shown, or only the current one; kept while the app is open
 
 // One shopping list as a foldable card: its items, its own "add item" row, and the buttons to mark things bought.
 function ListCard({ plan, items, txs, onAdd, onBuy, onUnbuy, onBuyAll, onRemove, onClear, onEdit }) {
@@ -826,9 +969,15 @@ function ListCard({ plan, items, txs, onAdd, onBuy, onUnbuy, onBuyAll, onRemove,
 
 function Shopping({ shop, setShop, txs, onBuy, onUnbuy, onBuyAll }) {
   const [planSheet, setPlanSheet] = useState(null) // 'new', or the list being edited
+  const [all, setAllState] = useState(listView.all)
+  const setAll = v => { listView.all = v; setAllState(v) }
   const planRecs = shop.filter(i => i.kind === 'plan'), legacyFund = shop.find(i => i.fund)
   const needsMain = !planRecs.some(p => p.id === MAIN) && (planRecs.length === 0 || shop.some(i => isItem(i) && planOf(i) === MAIN))
   const plans = [...(needsMain ? [{ id: MAIN, kind: 'plan', name: 'Shopping', date: '', funds: legacyFund?.amount || 0 }] : []), ...planRecs]
+  const itemsOf = p => shop.filter(i => isItem(i) && planOf(i) === p.id)
+  const finished = p => { const its = itemsOf(p); return its.length > 0 && its.every(i => i.done) }
+  const current = [...plans].reverse().find(p => !finished(p)) || plans[plans.length - 1] // the newest list that still has things to buy; the others count as older
+  const shown = all ? plans : [current], olderOpen = plans.filter(p => p.id !== current.id && !finished(p)).length
   const addItem = (plan, name, est) => setShop(list => [...(plan.id === MAIN ? ensureMain(list) : list), { id: uid(), name, est, planId: plan.id, category: 'Shopping', done: false }])
   const savePlan = p => { setShop(list => { const base = needsMain ? ensureMain(list) : list; return base.some(x => x.id === p.id) ? base.map(x => (x.id === p.id ? { ...x, ...p } : x)) : [...base, p] }); setPlanSheet(null) }
   const deletePlan = plan => {
@@ -839,13 +988,15 @@ function Shopping({ shop, setShop, txs, onBuy, onUnbuy, onBuyAll }) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between px-1">
-        <p className="text-sm font-semibold text-slate-500">{plans.length === 1 ? '1 list' : plans.length + ' lists'}</p>
+        <p className="text-sm font-semibold text-slate-500">{all ? (plans.length === 1 ? '1 list' : plans.length + ' lists') : 'Current list'}</p>
         <button onClick={() => setPlanSheet('new')} className="rounded-full border border-dashed border-azure px-4 py-2 text-sm font-semibold text-azure">+ New list</button>
       </div>
-      <div className="space-y-3 lg:grid lg:grid-cols-2 lg:items-start lg:gap-5 lg:space-y-0">
-        {plans.map(p => <ListCard key={p.id} plan={p} txs={txs} items={shop.filter(i => isItem(i) && planOf(i) === p.id)} onAdd={addItem} onBuy={onBuy} onUnbuy={onUnbuy} onBuyAll={onBuyAll}
+      <div className={'space-y-3' + (all ? ' lg:grid lg:grid-cols-2 lg:items-start lg:gap-5 lg:space-y-0' : '')}>
+        {shown.map(p => <ListCard key={p.id} plan={p} txs={txs} items={itemsOf(p)} onAdd={addItem} onBuy={onBuy} onUnbuy={onUnbuy} onBuyAll={onBuyAll}
           onRemove={i => setShop(list => list.filter(x => x.id !== i.id))} onClear={plan => setShop(list => list.filter(i => !(isItem(i) && planOf(i) === plan.id && i.done)))} onEdit={() => setPlanSheet(p)} />)}
       </div>
+      {plans.length > 1 && <button onClick={() => setAll(!all)} className="w-full rounded-2xl bg-azure/10 py-3 text-sm font-semibold text-azure">{all ? 'Show only the current list' : `View all lists (${plans.length})`}</button>}
+      {!all && olderOpen > 0 && <p className="text-center text-xs text-slate-500">{olderOpen === 1 ? '1 older list still has items to buy' : `${olderOpen} older lists still have items to buy`}</p>}
       {planSheet && <PlanSheet plan={planSheet === 'new' ? null : planSheet} onSave={savePlan} onDelete={() => deletePlan(planSheet)} onClose={() => setPlanSheet(null)} />}
     </div>
   )
@@ -1355,6 +1506,21 @@ function Sprout({ onLock }) {
     setEve(e => ({ ...e, on })); setEveNote('')
     if (on && !(await dailyReminder(true, eve.time, loggedOn(txsRef.current), true))) setEveNote("Sprout can't send notifications yet. Turn them on for Sprout in your phone's settings.")
   }
+  // Android: the weekly "check your accounts" reminder. Off until the person turns it on. It is rescheduled whenever the app opens
+  // or an account is checked, so a week in which they already checked gets no reminder.
+  const [aud, setAud] = useStore('budgie.auditRemind', { on: false, day: 0 })
+  const [audNote, setAudNote] = useState('')
+  const lastAudit = rawPockets.reduce((a, p) => (p.auditedAt && p.auditedAt > a ? p.auditedAt : a), '')
+  useEffect(() => {
+    if (!isNative()) return
+    const run = () => auditReminder(aud.on, aud.day, lastAudit ? new Date(lastAudit) : null, false)
+    run()
+    return onAppState(active => { if (active) run() })
+  }, [aud.on, aud.day, lastAudit])
+  const toggleAud = async on => {
+    setAud(a => ({ ...a, on })); setAudNote('')
+    if (on && !(await auditReminder(true, aud.day, lastAudit ? new Date(lastAudit) : null, true))) setAudNote("Sprout can't send notifications yet. Turn them on for Sprout in your phone's settings.")
+  }
   const [tour, setTour] = useState(() => { try { return !tourSeen() && !vaultGet('budgie.txs', []).length } catch { return false } }) // shown once, and only to someone with no transactions yet
   const endTour = () => { tourDone(); setTour(false); setTab('home') }
   const [user, setUser] = useState(null)
@@ -1426,6 +1592,9 @@ function Sprout({ onLock }) {
     if (t) del(t); else setShop(items => items.map(x => x.id === i.id ? { ...x, done: false, txId: undefined, paid: undefined } : x))
   }
   const fund = t => save(t)
+  // Audit. A checked account remembers when (auditedAt). The audit sheet saves its entries itself, so it can move on to the next account.
+  const markAudited = names => setPockets(ps => ps.map(p => names.includes(p.name) ? { ...p, auditedAt: new Date().toISOString() } : p))
+  const auditSave = (t, name) => { setTxs(x => [t, ...x]); markAudited([name]) }
   // Loans. A loan or payment can also be recorded in an account (pocket); that transaction carries loanId and is kept out of income and spending.
   const addLoan = (fields, pocket) => {
     const l = { ...fields, id: uid(), ...(biz ? { space: 'business' } : {}) }
@@ -1519,10 +1688,10 @@ function Sprout({ onLock }) {
         <div className="mx-auto w-full lg:max-w-6xl">
         {newMonth && <div className="mb-3 flex items-center gap-3 rounded-2xl bg-azure/10 p-3 text-sm text-azure"><span className="flex-1">{Object.values(budgets).some(v => v > 0) ? `It's ${newMonth}. Your limits carried over: check they still fit.` : `It's ${newMonth}. Set a budget to see how much you can spend each day.`}</span>{spaceTxs.some(t => month(t.date) === prevMonthKey(thisMonth())) && <button onClick={() => { setNewMonth(''); needPin({ report: prevMonthKey(thisMonth()) }) }} className="font-semibold">Report</button>}<button onClick={() => { setNewMonth(''); setTab('budgets') }} className="font-semibold">Budgets</button><button onClick={() => setNewMonth('')} aria-label="Dismiss" className="px-1 opacity-70">✕</button></div>}
         {notice && <button onClick={() => setNotice('')} className="mb-3 w-full rounded-2xl bg-azure/10 p-3 text-left text-sm text-azure">{notice} <span className="float-right font-semibold">Dismiss</span></button>}
-        {tab === 'home' && <Home pockets={spacePockets} txs={sorted} budgets={spaceBudgets} biz={biz} setTab={setTab} onAccount={() => setSheet('account')} loanCard={<LoanHomeCard loans={spaceLoans} pays={spaceLoanPays} onOpen={() => needPin('loans')} />} />}
+        {tab === 'home' && <Home pockets={spacePockets} txs={sorted} budgets={spaceBudgets} biz={biz} setTab={setTab} onAccount={() => setSheet('account')} onOpen={name => needPin({ account: name })} loanCard={<LoanHomeCard loans={spaceLoans} pays={spaceLoanPays} onOpen={() => needPin('loans')} />} />}
         {tab === 'activity' && <Activity txs={sorted} onDelete={del} onEdit={t => needPin({ edit: t })} />}
         {tab === 'insights' && <Insights txs={spaceTxs} pockets={spacePockets} budgets={spaceBudgets} biz={biz} onReport={k => needPin({ report: k })} />}
-        {tab === 'budgets' && <Budgets budgets={spaceBudgets} setBudgets={setSpaceBudgets} txs={spaceTxs} onManage={() => setSheet('cats')} remind={monthRemind} setRemind={setMonthRemind} eve={eve} setEve={setEve} toggleEve={toggleEve} eveNote={eveNote} />}
+        {tab === 'budgets' && <Budgets budgets={spaceBudgets} setBudgets={setSpaceBudgets} txs={spaceTxs} onManage={() => setSheet('cats')} remind={monthRemind} setRemind={setMonthRemind} eve={eve} setEve={setEve} toggleEve={toggleEve} eveNote={eveNote} aud={aud} setAud={setAud} toggleAud={toggleAud} audNote={audNote} />}
         {tab === 'plan' && !biz && <Plan shop={shop} setShop={setShop} goals={goals} setGoals={setGoalsStored} budgets={spaceBudgets} txs={spaceTxs} pockets={spacePockets} onFund={g => setSheet({ fund: g })} onBuy={i => needPin({ buy: i })} onUnbuy={unbuy} onBuyAll={(plan, items) => needPin({ buyAll: { plan, items } })} />}
         </div>
       </main>
@@ -1555,6 +1724,9 @@ function Sprout({ onLock }) {
       {sheet === 'reveal' && <Sheet onClose={() => setSheet(null)}><PinCheck hint="to show amounts" onOk={() => { setRevealed(true); setSheet(null) }} /></Sheet>}
       {sheet === 'security' && <SecuritySheet onClose={() => setSheet(null)} onChange={() => setPinSet(hasPin())} />}
       {tour && <Tour onTab={setTab} onDone={endTour} />}
+      {sheet?.account && spacePockets.some(p => p.name === sheet.account) && <AccountCard pocket={spacePockets.find(p => p.name === sheet.account)} onCheck={n => setSheet({ audit: { start: n } })} onCheckAll={() => setSheet({ audit: { start: null } })} onClose={() => setSheet(null)} />}
+      {sheet?.audit && <AuditSheet pockets={spacePockets} start={sheet.audit.start} onSave={auditSave} onSeen={n => markAudited([n])} onLog={pre => setSheet({ logGap: pre })} onClose={() => setSheet(null)} />}
+      {sheet?.logGap && <AddSheet preset={sheet.logGap} pockets={spacePockets} txs={spaceTxs} onSave={save} onNewCat={addCat} onClose={() => setSheet(null)} />}
       {sheet?.fund && <FundSheet goal={sheet.fund} pockets={spacePockets} onSave={fund} onClose={() => setSheet(null)} />}
     </div>
     </CatCtx.Provider>
