@@ -155,13 +155,20 @@ function Home({ pockets, txs, budgets, biz, setTab, onAccount, onOpen, loanCard 
   const now = new Date(), left = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1
   return (
     <div className="space-y-4 lg:grid lg:grid-cols-2 lg:items-start lg:gap-5 lg:space-y-0">
-      <section data-tour="balance" className="pt-1 lg:order-1 lg:col-span-2">
-        <p className="text-sm text-slate-500">{biz ? 'Business balance' : 'Total balance'}</p>
-        <p className="text-5xl font-bold leading-tight tracking-tight">{mk(total)}</p>
-        {reserved > 0 && <p className="mt-1 text-sm text-slate-500"><span className="font-semibold text-amber-500">🔒 {mk(reserved)}</span> set aside for goals · <span className="font-semibold">{mk(total - reserved)}</span> available</p>}
-        <p className="mt-1 text-sm text-slate-500"><span className="font-semibold text-up">+{mk(inc)}</span> in · <span className="font-semibold">-{mk(out)}</span> out this month</p>
-        {biz && <p className="mt-1 text-sm text-slate-500">Profit this month: <span className={'font-semibold ' + (inc >= out ? 'text-up' : 'text-down')}>{mk(inc - out)}</span></p>}
-        {limit > 0 && <p className="mt-3 inline-block rounded-full bg-azure/10 px-3 py-1.5 text-sm font-medium text-azure">{used >= limit ? 'Budget used up for this month' : `${mk((limit - used) / left)} a day to stay on budget`}</p>}
+      <section data-tour="balance" className="relative overflow-hidden rounded-[2rem] border border-black/5 bg-surface p-5 dark:border-white/5 lg:order-1 lg:col-span-2">
+        <span aria-hidden className="pointer-events-none absolute -right-12 -top-14 h-44 w-44 rounded-full bg-azure/10" />
+        <span aria-hidden className="pointer-events-none absolute -bottom-20 -left-12 h-40 w-40 rounded-full bg-azure/5" />
+        <div className="relative">
+          <p className="text-sm text-slate-500">{biz ? 'Business balance' : 'Total balance'}</p>
+          <p className="text-5xl font-bold leading-tight tracking-tight">{mk(total)}</p>
+          <div className="mt-4 space-y-1 border-t border-black/5 pt-3 text-sm text-slate-500 dark:border-white/5">
+            {reserved > 0 && !mask.on && total > 0 && <div aria-hidden className="mb-2 h-2 rounded-full bg-mist/40"><div className="h-2 rounded-full bg-azure" style={{ width: Math.min(100, (reserved / total) * 100) + '%' }} /></div>}
+            {reserved > 0 && <p><span className="font-semibold text-ink">{mk(total - reserved)}</span> available · <span className="font-semibold text-ink">{mk(reserved)}</span> set aside for goals</p>}
+            <p><span className="font-semibold text-up">+{mk(inc)}</span> in · <span className="font-semibold text-ink">-{mk(out)}</span> out this month</p>
+            {biz && <p>Profit this month: <span className={'font-semibold ' + (inc >= out ? 'text-up' : 'text-down')}>{mk(inc - out)}</span></p>}
+            {limit > 0 && <p className="pt-1 font-medium text-azure">{used >= limit ? 'Budget used up for this month' : `${mk((limit - used) / left)} a day to stay on budget`}</p>}
+          </div>
+        </div>
       </section>
       <Card className="py-2 lg:order-3">
         {pockets.map((p, i) => <button key={p.id} onClick={() => onOpen(p.name)} className="flex w-full items-center gap-3 py-3 text-left"><span className="h-3 w-3 rounded-full" style={{ background: PC[i % 5] }} /><span className="flex-1">{p.name}</span><span className="font-semibold">{mk(p.balance)}</span><span className="text-slate-400">›</span></button>)}
@@ -606,7 +613,7 @@ function AddSheet({ pockets, txs, edit, preset, onSave, onNewCat, onClose }) {
       </>}
       {type === 'tr' && pocket === to && <p className="text-sm text-down">Pick two different accounts.</p>}
       {day > today && <p className="text-sm text-down">Pick today or an earlier date.</p>}
-      {!edit && type !== 'in' && Number(amount) > (pockets.find(p => p.name === pocket)?.available ?? Infinity) && <p className="text-sm text-amber-500">🔒 Part of this is money you set aside for goals in {pocket}.</p>}
+      {!edit && type !== 'in' && Number(amount) > (pockets.find(p => p.name === pocket)?.available ?? Infinity) && <p className="text-sm text-amber-500">Part of this is money you set aside for goals in {pocket}.</p>}
       <Save off={bad} onClick={save}>{edit ? 'Save changes' : type === 'out' ? 'Save expense' : type === 'in' ? 'Save income' : 'Transfer'}</Save>
     </Sheet>
   )
@@ -696,7 +703,7 @@ function AccountCard({ pocket: p, onCheck, onCheckAll, onClose }) {
       <h3 className="text-center font-semibold">{p.name}</h3>
       <p className="text-center text-4xl font-bold">{mk(p.balance)}</p>
       <div className="divide-y divide-black/5 text-sm dark:divide-white/5">
-        {p.reserved > 0 && row('🔒 Set aside for goals', mk(p.reserved), 'text-amber-500')}
+        {p.reserved > 0 && row('Set aside for goals', mk(p.reserved), 'text-amber-500')}
         {p.reserved > 0 && row('Free to spend', mk(p.available))}
         {row('Last checked', p.auditedAt ? checkedLabel(p.auditedAt).replace('checked ', '') : 'never')}
       </div>
@@ -1058,7 +1065,7 @@ function BuyListSheet({ plan, items, pockets, onSave, onClose }) {
 
 const niceDate = ds => new Date(ds + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 
-const APP_VERSION = '1.1.4'
+const APP_VERSION = '1.1.5'
 const APK_URL = 'https://github.com/Hellie-tenny/budge-android/releases/latest/download/sprout.apk' // the newest APK, published by the build workflow
 
 const CodeBox = ({ code }) => (
