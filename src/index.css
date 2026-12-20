@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 @theme {
   --color-navy: #28284b;
   --color-azure: #3d7ddd;
@@ -9,9 +10,10 @@
   --color-surface: #ffffff;
   --color-ink: #28284b;
 }
-@media (prefers-color-scheme: dark) {
-  :root { --color-navy: #8f8fe0; --color-mist: #4a4a78; --color-paper: #14142b; --color-surface: #1f1f42; --color-ink: #e9e9f5; }
-}
+:root { color-scheme: light; }
+/* Dark colours apply when theme.js puts the "dark" class on <html>. color-scheme makes the browser draw its own parts
+   (the calendar icon in date fields, dropdown lists, scrollbars) in dark too. */
+:root.dark { color-scheme: dark; --color-navy: #8f8fe0; --color-mist: #4a4a78; --color-paper: #14142b; --color-surface: #1f1f42; --color-ink: #e9e9f5; }
 html, body, #root { height: 100%; }
 body { background: var(--color-paper); color: var(--color-ink); font-family: "Poppins", system-ui, sans-serif; font-variant-numeric: tabular-nums; -webkit-tap-highlight-color: transparent; }
 @keyframes rise { from { transform: translateY(100%); } }
@@ -20,3 +22,7 @@ body { background: var(--color-paper); color: var(--color-ink); font-family: "Po
 .fade-in { animation: fade .2s ease-out; }
 @media (min-width: 1024px) { .sheet-in { animation: fade .2s ease-out; } }
 @media (prefers-reduced-motion: reduce) { .sheet-in, .fade-in { animation: none; } }
+/* Pointer cursor on everything clickable (Tailwind resets buttons to the arrow). */
+button:not(:disabled), [role="button"], [role="radio"], select, summary, label[for], input[type="date"], input[type="checkbox"], input[type="range"] { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+input[type="date"]::-webkit-calendar-picker-indicator { cursor: pointer; }

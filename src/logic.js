@@ -153,7 +153,8 @@ export const budgetResults = (budgets, byCat) => Object.entries(budgets || {}).f
   .sort((a, b) => b.spent / b.limit - a.spent / a.limit)
 
 // The total balance at the end of a month, worked back from today's total balance.
-export const balanceAtEnd = (txs, now, key) => r2(now - txs.filter(t => monthKey(t.date) > key).reduce((a, t) => a + (t.type === 'in' ? t.amount : t.type === 'out' ? -t.amount : 0), 0))
+// `names` (optional) = the account names of the space the figures are for. It lets a transfer between Personal and Business count for the side it touches.
+export const balanceAtEnd = (txs, now, key, names) => r2(now - txs.filter(t => monthKey(t.date) > key).reduce((a, t) => a + (t.type === 'in' ? t.amount : t.type === 'out' ? -t.amount : t.type === 'tr' && names ? (names.has(t.to) ? t.amount : 0) - (names.has(t.pocket) ? t.amount : 0) : 0), 0))
 
 // Spending against the budget through the current month. Only categories that have a limit count, as on Home.
 // cum[i] is the total spent by the end of day i + 1; paceToday is where an even spread of the budget would be today.

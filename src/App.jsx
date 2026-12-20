@@ -10,6 +10,7 @@ import { isNative, shareFile, onBackButton, exitApp, onAppState, notify, monthRe
 import { createSyncKey, openSyncKey, passphraseProblem, changePassphrase, newRecoveryCode, exportSyncKey, importSyncKey } from './syncCrypto.js'
 import { getMeta, putMeta, deleteCloudData, syncMessage } from './syncCloud.js'
 import { useSync } from './useSync.js'
+import { getTheme, setTheme, isDark } from './theme.js'
 
 // Categories are saved data (stored under the key budgie.cats; the budgie.* storage keys keep their old name on purpose). Transactions store the category id, so renaming never breaks history.
 // Starter ids equal their old names, so existing data keeps working. kind: 'out' | 'in' | 'both'.
@@ -52,7 +53,13 @@ const uid = () => Math.random().toString(36).slice(2, 9)
 const month = monthKey
 const mKey = (off = 0) => { const d = new Date(); d.setDate(15); d.setMonth(d.getMonth() - off); return monthKey(d) }
 const thisMonth = () => mKey(0)
-const net = t => (t.type === 'in' ? t.amount : t.type === 'out' ? -t.amount : 0) // money set aside for a goal stays in the account
+// How a transaction changes the money of one space. `names` = that space's account names. A transfer between the two spaces moves the balance of each;
+// a transfer inside one space nets to zero. Money set aside for a goal stays in the account.
+const net = (t, names) => t.type === 'in' ? t.amount : t.type === 'out' ? -t.amount : t.type === 'tr' && names ? (names.has(t.to) ? t.amount : 0) - (names.has(t.pocket) ? t.amount : 0) : 0
+// A transfer between Personal and Business changes only one side's balance. `here(name)` says whether an account is in the space being viewed.
+const moved = (t, here) => t.type === 'tr' && here(t.pocket) !== here(t.to) ? (here(t.pocket) ? 'out' : 'in') : null
+const signOf = (t, here) => { const d = moved(t, here); return t.type === 'in' || d === 'in' ? '+' : t.type === 'out' || d === 'out' ? '-' : '' }
+const moveTitle = (t, cats) => { const d = moved(t, cats.here); return d === 'out' ? `Sent to ${cats.other}` : d === 'in' ? `Received from ${cats.other}` : 'Transfer' }
 const tint = (t, c) => (t.type === 'out' ? c.color : t.type === 'in' ? '#42a542' : t.type === 'sv' ? '#f59f00' : '#3d7ddd')
 const checkedLabel = iso => {
   if (!iso) return 'never checked'
@@ -111,15 +118,15 @@ const Hide = ({ className = '', children }) => mask.on ? <div className={'grid s
 const field = 'w-full rounded-2xl bg-paper px-4 py-3 outline-none focus:ring-2 focus:ring-azure/40'
 
 function TxRow({ t, onDelete, onEdit }) {
-  const c = useCats().get(t.category)
-  const title = t.type === 'tr' ? 'Transfer' : t.note || c.name
+  const cats = useCats(), c = cats.get(t.category)
+  const title = t.type === 'tr' ? moveTitle(t, cats) : t.note || c.name
   const sub = t.type === 'tr' ? `${t.pocket} to ${t.to}` : `${c.name} · ${t.pocket}`
   return (
     <div className="flex items-center gap-3 py-2.5">
       <Chip id={t.category} color={tint(t, c)} />
       <div className="min-w-0 flex-1"><p className="truncate font-medium">{title}</p><p className="truncate text-xs text-slate-500">{sub}</p></div>
       <div className="text-right">
-        <p className={'font-semibold ' + (t.type === 'in' ? 'text-up' : t.type === 'out' ? '' : 'text-azure')}>{t.type === 'in' ? '+' : t.type === 'out' ? '-' : ''}{mk(t.amount)}</p>
+        <p className={'font-semibold ' + (t.type === 'in' ? 'text-up' : t.type === 'out' ? '' : 'text-azure')}>{signOf(t, cats.here)}{mk(t.amount)}</p>
         {(onDelete || onEdit) && <div className="flex justify-end gap-3 text-xs">
           {onEdit && t.type !== 'sv' && !notCounted(t) && <button className="text-azure" onClick={() => onEdit(t)}>Edit</button>}
           {onDelete && <button className="text-down" onClick={() => confirm('Delete this transaction?') && onDelete(t)}>Delete</button>}
@@ -206,7 +213,7 @@ const Chev = ({ open }) => <svg viewBox="0 0 24 24" className={'h-5 w-5 shrink-0
 // Activity is grouped into month containers, each holding day containers. A container shows what was earned and spent in it;
 // tap it to open or close it. The newest month and its newest day start open. While searching, everything is open so no match is hidden.
 function Activity({ txs, onDelete, onEdit }) {
-  const { get } = useCats()
+  const cats = useCats(), { get } = cats
   const [q, setQ] = useState(''), [f, setF] = useState('all'), [, redraw] = useState(0), [sel, setSel] = useState(null) // sel: the entry whose options are open
   const list = txs.filter(t => (f === 'all' || t.type === f) && ((t.note || '') + get(t.category).name + t.pocket + (t.to || '')).toLowerCase().includes(q.toLowerCase()))
   const months = []
@@ -259,8 +266,8 @@ function Activity({ txs, onDelete, onEdit }) {
         )
       })}
       {sel && <Sheet onClose={() => setSel(null)}>
-        <h3 className="text-center font-semibold">{sel.type === 'tr' ? 'Transfer' : sel.note || get(sel.category).name}</h3>
-        <p className={'text-center text-3xl font-bold ' + (sel.type === 'in' ? 'text-up' : '')}>{sel.type === 'in' ? '+' : sel.type === 'out' ? '-' : ''}{mk(sel.amount)}</p>
+        <h3 className="text-center font-semibold">{sel.type === 'tr' ? moveTitle(sel, cats) : sel.note || get(sel.category).name}</h3>
+        <p className={'text-center text-3xl font-bold ' + (sel.type === 'in' ? 'text-up' : '')}>{signOf(sel, cats.here)}{mk(sel.amount)}</p>
         <p className="text-center text-sm text-slate-500">{sel.type === 'tr' ? `${sel.pocket} to ${sel.to}` : `${get(sel.category).name} · ${sel.pocket}`} · {niceDate(ymd(sel.date))}</p>
         {sel.type !== 'sv' && !notCounted(sel) && <Save onClick={() => { const t = sel; setSel(null); onEdit(t) }}>Edit</Save>}
         <button onClick={() => { if (confirm('Delete this transaction?')) { onDelete(sel); setSel(null) } }} className="w-full rounded-2xl bg-down/10 py-3.5 text-lg font-semibold text-down">Delete</button>
@@ -316,7 +323,8 @@ function Insights({ txs, pockets, budgets, biz, onReport }) {
   const data = months.map(m => ({ ...m, inc: sum(m.key, 'in'), out: sum(m.key, 'out') }))
   const max = Math.max(1, ...data.flatMap(d => [d.inc, d.out]))
   const total = pockets.reduce((a, p) => a + p.balance, 0)
-  const bal = months.map(m => total - txs.filter(t => month(t.date) > m.key).reduce((a, t) => a + net(t), 0))
+  const mine = new Set(pockets.map(p => p.name))
+  const bal = months.map(m => total - txs.filter(t => month(t.date) > m.key).reduce((a, t) => a + net(t, mine), 0))
   const key = mKey(which), st = monthStats(txs, key), pv = monthStats(txs, prevMonthKey(key))
   const vs = (a, b) => (b ? `${mk(Math.abs(a - b))} ${a >= b ? 'more' : 'less'} than ${monthName(pv.key, 'short')}` : '')
   const tiles = [
@@ -484,7 +492,7 @@ function ReportSheet({ txs, pockets, budgets, month: key, biz, onClose }) {
           {row('Average a day', mk(st.avgDaily), st.days ? `over ${st.days} day${st.days > 1 ? 's' : ''}` : '')}
           {!biz && st.saved > 0 && row('Put into goals', mk(st.saved))}
           {fixed !== 0 && row('Corrected after audits', (fixed > 0 ? '+' : '-') + mk(Math.abs(fixed)), 'Not counted as income or spending')}
-          {row(partial ? 'Balance now' : `Balance at the end of ${name}`, mk(partial ? now : balanceAtEnd(txs, now, key)))}
+          {row(partial ? 'Balance now' : `Balance at the end of ${name}`, mk(partial ? now : balanceAtEnd(txs, now, key, new Set(pockets.map(p => p.name)))))}
         </div>
         {st.byCat.length > 0 && <><h4 className="pt-1 font-semibold">Where it went</h4><Bars data={st.byCat.slice(0, 5)} /></>}
         {st.biggest.length > 0 && <><h4 className="pt-1 font-semibold">Biggest expenses</h4><div className="divide-y divide-black/5 dark:divide-white/5">{st.biggest.map(t => <TxRow key={t.id} t={t} />)}</div></>}
@@ -579,13 +587,19 @@ const Sheet = ({ children, onClose }) => (
 )
 const Save = ({ onClick, children, off }) => <button disabled={off} onClick={onClick} className="w-full rounded-2xl bg-azure py-3.5 text-lg font-semibold text-white disabled:opacity-40">{children}</button>
 const Amount = ({ value, onChange }) => <input autoFocus type="number" inputMode="numeric" value={value} onChange={e => onChange(e.target.value)} placeholder="MK 0" className="w-full bg-transparent py-3 text-center text-4xl font-bold outline-none placeholder:text-mist" />
-const Pick = ({ value, onChange, pockets, label }) => <label className="block text-xs text-slate-500">{label}<select value={value} onChange={e => onChange(e.target.value)} className={field + ' mt-1 text-base text-ink'}>{pockets.map(p => <option key={p.id}>{p.name}</option>)}</select></label>
+const Pick = ({ value, onChange, pockets, label }) => {
+  const both = pockets.some(p => p.space === 'business') && pockets.some(p => p.space !== 'business') // when both spaces are listed, they are grouped so it is clear which is which
+  const opt = p => <option key={p.id}>{p.name}</option>
+  return <label className="block text-xs text-slate-500">{label}<select value={value} onChange={e => onChange(e.target.value)} className={field + ' mt-1 text-base text-ink'}>{both ? [['Personal', pockets.filter(p => p.space !== 'business')], ['Business', pockets.filter(p => p.space === 'business')]].map(([g, list]) => <optgroup key={g} label={g}>{list.map(opt)}</optgroup>) : pockets.map(opt)}</select></label>
+}
 
-function AddSheet({ pockets, txs, edit, preset, onSave, onNewCat, onClose }) {
+function AddSheet({ pockets, allPockets = pockets, txs, edit, preset, onSave, onNewCat, onClose }) {
   const { pick, get } = useCats()
-  const [type, setType] = useState(edit?.type || preset?.type || 'out'), [amount, setAmount] = useState(edit ? String(edit.amount) : preset ? String(preset.amount) : ''), [pocket, setPocket] = useState(edit?.pocket || preset?.pocket || pockets[0].name), [to, setTo] = useState(edit?.to || (pockets[1] || pockets[0]).name)
+  const [type, setType] = useState(edit?.type || preset?.type || 'out'), [amount, setAmount] = useState(edit ? String(edit.amount) : preset ? String(preset.amount) : ''), [pocket, setPocket] = useState(edit?.pocket || preset?.pocket || pockets[0].name), [to, setTo] = useState(edit?.to || (pockets[1] || allPockets.find(p => p.name !== pockets[0].name) || pockets[0]).name)
   const [category, setCategory] = useState(() => ((edit && edit.type !== 'tr' && edit.category) || pick(preset?.type || 'out')[0]?.id || 'Other')), [note, setNote] = useState(edit?.note || ''), [adding, setAdding] = useState(false), [day, setDay] = useState(ymd(edit?.date || preset?.date || new Date()))
   const today = ymd(new Date())
+  const inBiz = n => allPockets.find(p => p.name === n)?.space === 'business'
+  const crossSpace = type === 'tr' && pocket !== to && inBiz(pocket) !== inBiz(to) // money moving between Personal and Business
   const bad = !(Number(amount) > 0) || (type === 'tr' && pocket === to) || !day || day > today
   const save = () => onSave({ ...(edit || {}), id: edit?.id || uid(), type, amount: Number(amount), pocket, ...(type === 'tr' ? { to, category: 'Transfer' } : { category, note }), date: toISO(day, edit?.date) })
   const notes = [...new Set(txs.filter(t => t.type === type && !notCounted(t) && t.note && t.note !== 'Opening balance').map(t => t.note))].slice(0, 20)
@@ -603,8 +617,8 @@ function AddSheet({ pockets, txs, edit, preset, onSave, onNewCat, onClose }) {
         <button onClick={() => setAdding(true)} className="rounded-full border border-dashed border-azure px-3 py-1.5 text-sm font-semibold text-azure">+ New</button>
       </div>}
       <div className="grid grid-cols-2 gap-2">
-        <Pick label={type === 'tr' ? 'From' : 'Account'} value={pocket} onChange={setPocket} pockets={pockets} />
-        {type === 'tr' && <Pick label="To" value={to} onChange={setTo} pockets={pockets} />}
+        <Pick label={type === 'tr' ? 'From' : 'Account'} value={pocket} onChange={setPocket} pockets={edit && type === 'tr' ? allPockets : pockets} />
+        {type === 'tr' && <Pick label="To" value={to} onChange={setTo} pockets={allPockets} />}
         <label className={'block text-xs text-slate-500 ' + (type === 'tr' ? 'col-span-2' : '')}>Date<input type="date" value={day} max={today} onChange={e => setDay(e.target.value)} className={field + ' mt-1 text-base text-ink'} /></label>
       </div>
       {type !== 'tr' && <>
@@ -612,8 +626,9 @@ function AddSheet({ pockets, txs, edit, preset, onSave, onNewCat, onClose }) {
         <input value={note} onChange={e => setNote(e.target.value)} placeholder={type === 'out' ? 'What was it? e.g. Lunch at Shoprite' : 'Where is it from? e.g. March salary'} className={field} />
       </>}
       {type === 'tr' && pocket === to && <p className="text-sm text-down">Pick two different accounts.</p>}
+      {crossSpace && <p className="text-sm text-slate-500">This moves money between Personal and Business. It isn't counted as income or spending on either side.</p>}
       {day > today && <p className="text-sm text-down">Pick today or an earlier date.</p>}
-      {!edit && type !== 'in' && Number(amount) > (pockets.find(p => p.name === pocket)?.available ?? Infinity) && <p className="text-sm text-amber-500">Part of this is money you set aside for goals in {pocket}.</p>}
+      {!edit && type !== 'in' && Number(amount) > (allPockets.find(p => p.name === pocket)?.available ?? Infinity) && <p className="text-sm text-amber-500">Part of this is money you set aside for goals in {pocket}.</p>}
       <Save off={bad} onClick={save}>{edit ? 'Save changes' : type === 'out' ? 'Save expense' : type === 'in' ? 'Save income' : 'Transfer'}</Save>
     </Sheet>
   )
@@ -1206,7 +1221,7 @@ function AboutSheet({ onTour, onClose }) {
   )
 }
 
-function MoreSheet({ lastBackup, user, syncOn, onPick, onClose }) {
+function MoreSheet({ theme, onTheme, lastBackup, user, syncOn, onPick, onClose }) {
   const rows = [
     ['cloud', 'Account', user ? user.email : 'Sign in to use Sprout on more devices'],
     ['sync', 'Sync', syncOn ? 'On: your data is kept up to date on your devices' : 'Keep your data on all your devices, encrypted'],
@@ -1219,6 +1234,13 @@ function MoreSheet({ lastBackup, user, syncOn, onPick, onClose }) {
   return (
     <Sheet onClose={onClose}>
       <h3 className="text-center font-semibold">More</h3>
+      <div className="flex items-center gap-3 p-2">
+        <span className="grid h-10 w-10 place-items-center rounded-2xl bg-paper text-azure"><Icon k={isDark(theme) ? 'moon' : 'sun'} /></span>
+        <span className="min-w-0 flex-1"><span className="block font-medium">Appearance</span><span className="block text-xs text-slate-500">Light, dark or match your phone</span></span>
+        <div role="radiogroup" aria-label="Appearance" className="flex shrink-0 gap-0.5 rounded-xl bg-paper p-0.5">
+          {[['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(([k, l]) => <button key={k} role="radio" aria-checked={theme === k} onClick={() => onTheme(k)} className={'rounded-lg px-2.5 py-1.5 text-xs font-semibold ' + (theme === k ? 'bg-azure text-white' : 'text-slate-500')}>{l}</button>)}
+        </div>
+      </div>
       {rows.map(([k, l, sub]) => <button key={k} onClick={() => onPick(k)} className="flex w-full items-center gap-3 rounded-2xl p-2 text-left active:bg-paper"><span className="grid h-10 w-10 place-items-center rounded-2xl bg-paper text-azure"><Icon k={k} /></span><span className="min-w-0 flex-1"><span className="block font-medium">{l}</span><span className="block text-xs text-slate-500">{sub}</span></span><span className="text-slate-400">›</span></button>)}
       <p className="pt-1 text-center text-xs text-slate-400">Sprout · v{APP_VERSION}</p>
     </Sheet>
@@ -1427,7 +1449,7 @@ function Tour({ onTab, onDone }) {
 }
 
 const TABS = [['home', 'Home'], ['activity', 'Activity'], ['insights', 'Insights'], ['budgets', 'Budgets'], ['plan', 'Plan']]
-const ICONS = { loans: 'M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', person: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', biz: 'M4 7h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16', cloud: 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z', backup: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3', recurring: 'M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3', sync: 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5', about: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 16v-4M12 8h.01', cats: 'M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.41l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42zM7.5 7.5h.01', home: 'M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z', activity: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', insights: 'M18 20V10M12 20V4M6 20v-6', budgets: 'M21.21 15.89A10 10 0 1 1 8 2.83M22 12A10 10 0 0 0 12 2v10z', plan: 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', more: 'M5 12h.01M12 12h.01M19 12h.01', eye: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', eyeOff: 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24M1 1l22 22', lock: 'M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7 11V7a5 5 0 0 1 10 0v4' }
+const ICONS = { sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42', moon: 'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z', loans: 'M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6', person: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', biz: 'M4 7h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16', cloud: 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z', backup: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3', recurring: 'M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3', sync: 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5', about: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 16v-4M12 8h.01', cats: 'M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.41l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42zM7.5 7.5h.01', home: 'M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z', activity: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', insights: 'M18 20V10M12 20V4M6 20v-6', budgets: 'M21.21 15.89A10 10 0 1 1 8 2.83M22 12A10 10 0 0 0 12 2v10z', plan: 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', more: 'M5 12h.01M12 12h.01M19 12h.01', eye: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', eyeOff: 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24M1 1l22 22', lock: 'M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7 11V7a5 5 0 0 1 10 0v4' }
 const Icon = ({ k }) => <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={ICONS[k]} /></svg>
 
 function Sprout({ onLock }) {
@@ -1472,6 +1494,8 @@ function Sprout({ onLock }) {
   const [lastBackup, setLastBackup] = useStore('budgie.lastBackup', null)
   const [sync, setSync] = useStore('budgie.sync', null) // { uid, key, sat, map, last } while sync is on; saved like the rest of the data
   const [notice, setNotice] = useState('')
+  const [theme, setThemeState] = useState(getTheme) // 'system' | 'light' | 'dark'; kept on this device only
+  const pickTheme = t => { setTheme(t); setThemeState(t) }
   // A new month: say so the first time the app is opened in it, and point to Budgets. Nothing is shown on a fresh install.
   const [monthSeen, setMonthSeen] = useStore('budgie.monthSeen', '')
   const [newMonth, setNewMonth] = useState('')
@@ -1539,7 +1563,7 @@ function Sprout({ onLock }) {
   const [space, setSpace] = useStore('budgie.space', 'personal')
   const biz = space === 'business'
   const bizNames = new Set(rawPockets.filter(p => p.space === 'business').map(p => p.name))
-  const inSpace = t => bizNames.has(t.pocket) === biz
+  const inSpace = t => bizNames.has(t.pocket) === biz || (t.type === 'tr' && bizNames.has(t.to) === biz) // a transfer between the two spaces shows in both
   const spacePockets = pockets.filter(p => (p.space === 'business') === biz), spaceTxs = txs.filter(inSpace)
   const switchSpace = k => { setSpace(k); if (k === 'business' && tab === 'plan') setTab('home') } // goals and shopping lists are personal
   useEffect(() => { // the first time Business is opened it gets its starter categories
@@ -1559,7 +1583,7 @@ function Sprout({ onLock }) {
   const byId = new Map(cats.map(c => [c.id, c]))
   const inCats = c => (c.space === 'business') === biz
   const active = kind => cats.filter(c => inCats(c) && !c.archived && (c.kind === kind || c.kind === 'both'))
-  const catApi = { list: cats.filter(inCats), active, pick: kind => active(kind).sort((a, b) => (uses[b.id] || 0) - (uses[a.id] || 0)), uses: id => uses[id] || 0, get: id => byId.get(id) || SYSTEM[id] || { id: id || 'Other', name: id || 'Other', color: '#868e96' } }
+  const catApi = { here: name => bizNames.has(name) === biz, other: biz ? 'Personal' : 'Business', list: cats.filter(inCats), active, pick: kind => active(kind).sort((a, b) => (uses[b.id] || 0) - (uses[a.id] || 0)), uses: id => uses[id] || 0, get: id => byId.get(id) || SYSTEM[id] || { id: id || 'Other', name: id || 'Other', color: '#868e96' } }
   const spaceBudgets = Object.fromEntries(Object.entries(budgets).filter(([c]) => (byId.get(c)?.space === 'business') === biz))
   const setSpaceBudgets = v => setBudgets({ ...Object.fromEntries(Object.entries(budgets).filter(([c]) => (byId.get(c)?.space === 'business') !== biz)), ...v })
   const sorted = [...spaceTxs].sort((a, b) => b.date.localeCompare(a.date)) // newest first, even when backdated
@@ -1709,11 +1733,11 @@ function Sprout({ onLock }) {
         {TABS.filter(([k]) => !(biz && k === 'plan')).map(([k, l]) => <button key={k} data-tour={'tab-' + k} onClick={() => setTab(k)} className={'flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] font-semibold lg:flex-none lg:flex-row lg:gap-3 lg:rounded-xl lg:px-4 lg:py-3 lg:text-sm lg:hover:bg-azure/10 ' + (tab === k ? 'text-azure lg:bg-azure/15' : 'text-slate-400')}><span className={'rounded-full px-4 py-1 lg:p-0 ' + (tab === k ? 'bg-azure/15 lg:bg-transparent' : '')}><Icon k={k} /></span>{l}</button>)}
         <button data-tour="add" onClick={openAdd} className="mt-4 hidden rounded-2xl bg-azure py-3 font-semibold text-white shadow-lg shadow-azure/30 hover:brightness-110 lg:block">+ Add transaction</button>
       </nav>
-      {sheet === 'add' && <AddSheet pockets={spacePockets} txs={spaceTxs} onSave={save} onNewCat={addCat} onClose={() => setSheet(null)} />}
-      {sheet?.edit && <AddSheet edit={sheet.edit} pockets={spacePockets} txs={spaceTxs} onSave={t => update(sheet.edit, t)} onNewCat={addCat} onClose={() => setSheet(null)} />}
+      {sheet === 'add' && <AddSheet pockets={spacePockets} allPockets={pockets} txs={spaceTxs} onSave={save} onNewCat={addCat} onClose={() => setSheet(null)} />}
+      {sheet?.edit && <AddSheet edit={sheet.edit} pockets={spacePockets} allPockets={pockets} txs={spaceTxs} onSave={t => update(sheet.edit, t)} onNewCat={addCat} onClose={() => setSheet(null)} />}
       {sheet?.buyAll && <BuyListSheet plan={sheet.buyAll.plan} items={sheet.buyAll.items} pockets={spacePockets} onSave={buyAll} onClose={() => setSheet(null)} />}
       {sheet?.buy && <BuySheet item={sheet.buy} pockets={spacePockets} date={shop.find(p => p.kind === 'plan' && p.id === (sheet.buy.planId || 'plan-main'))?.date} onSave={buy} onClose={() => setSheet(null)} />}
-      {sheet === 'more' && <MoreSheet lastBackup={lastBackup} user={user} syncOn={syncer.enabled} onPick={k => (k === 'backup' || k === 'loans' ? needPin(k) : setSheet(k))} onClose={() => setSheet(null)} />}
+      {sheet === 'more' && <MoreSheet theme={theme} onTheme={pickTheme} lastBackup={lastBackup} user={user} syncOn={syncer.enabled} onPick={k => (k === 'backup' || k === 'loans' ? needPin(k) : setSheet(k))} onClose={() => setSheet(null)} />}
       {sheet === 'about' && <AboutSheet onTour={() => { setSheet(null); setTab('home'); setTour(true) }} onClose={() => setSheet(null)} />}
       {sheet === 'cloud' && <CloudSheet user={user} onSync={() => setSheet('sync')} onSignedOut={() => setSync(null)} onClose={() => setSheet(null)} />}
       {sheet === 'sync' && <SyncSheet user={user} sync={sync} status={syncer.status} pristine={pristine} onEnable={async (key, mode) => syncer.enable({ uid: user.uid, key: await exportSyncKey(key), sat: null, map: {}, last: '' }, mode)} onDisable={() => setSync(null)} onSyncNow={syncer.syncNow} onSignIn={() => setSheet('cloud')} onClose={() => setSheet(null)} />}
@@ -1733,7 +1757,7 @@ function Sprout({ onLock }) {
       {tour && <Tour onTab={setTab} onDone={endTour} />}
       {sheet?.account && spacePockets.some(p => p.name === sheet.account) && <AccountCard pocket={spacePockets.find(p => p.name === sheet.account)} onCheck={n => setSheet({ audit: { start: n } })} onCheckAll={() => setSheet({ audit: { start: null } })} onClose={() => setSheet(null)} />}
       {sheet?.audit && <AuditSheet pockets={spacePockets} start={sheet.audit.start} onSave={auditSave} onSeen={n => markAudited([n])} onLog={pre => setSheet({ logGap: pre })} onClose={() => setSheet(null)} />}
-      {sheet?.logGap && <AddSheet preset={sheet.logGap} pockets={spacePockets} txs={spaceTxs} onSave={save} onNewCat={addCat} onClose={() => setSheet(null)} />}
+      {sheet?.logGap && <AddSheet preset={sheet.logGap} pockets={spacePockets} allPockets={pockets} txs={spaceTxs} onSave={save} onNewCat={addCat} onClose={() => setSheet(null)} />}
       {sheet?.fund && <FundSheet goal={sheet.fund} pockets={spacePockets} onSave={fund} onClose={() => setSheet(null)} />}
     </div>
     </CatCtx.Provider>
