@@ -778,16 +778,18 @@ function AuditStep({ p, step, onNext, onSave, onSeen, onLog }) {
   )
 }
 
-function AccountSheet({ taken, onSave, onClose }) {
+function AccountSheet({ pockets, biz, onSave, onClose }) {
   const [name, setName] = useState(''), [bal, setBal] = useState('')
-  const dup = taken.includes(name.trim().toLowerCase()) // transactions find their account by name, so every name is used once, across Personal and Business
+  const find = n => pockets.find(p => p.name.trim().toLowerCase() === n.trim().toLowerCase())
+  const hit = find(name) // transactions find their account by name, so every name is used once, across Personal and Business
+  const alt = hit ? (biz ? 'Business ' : 'Personal ') + name.trim() : '' // a free name to offer instead
   return (
     <Sheet onClose={onClose}>
       <h3 className="text-center font-semibold">New account</h3>
-      <input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="Name, e.g. Savings box" className={field} />
+      <input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder={biz ? 'Name, e.g. Business cash' : 'Name, e.g. Savings box'} className={field} />
       <input type="number" inputMode="numeric" value={bal} onChange={e => setBal(e.target.value)} placeholder="Current balance (MK)" className={field} />
-      {dup && <p className="text-sm text-down">You already have an account with that name.</p>}
-      <Save off={!name.trim() || dup} onClick={() => onSave(name.trim(), Number(bal) || 0)}>Add account</Save>
+      {hit && <p className="text-sm text-down">{hit.space === 'business' ? 'Business' : 'Personal'} already has an account called {hit.name}. Names can't repeat across Personal and Business.{!find(alt) && <> <button onClick={() => setName(alt)} className="font-semibold underline">Use "{alt}"</button></>}</p>}
+      <Save off={!name.trim() || !!hit} onClick={() => onSave(name.trim(), Number(bal) || 0)}>Add account</Save>
     </Sheet>
   )
 }
@@ -1080,7 +1082,7 @@ function BuyListSheet({ plan, items, pockets, onSave, onClose }) {
 
 const niceDate = ds => new Date(ds + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 
-const APP_VERSION = '1.1.6'
+const APP_VERSION = '1.1.5'
 const APK_URL = 'https://github.com/Hellie-tenny/budge-android/releases/latest/download/sprout.apk' // the newest APK, published by the build workflow
 
 const CodeBox = ({ code }) => (
@@ -1745,7 +1747,7 @@ function Sprout({ onLock }) {
       {sheet === 'recurring' && <RecurSheet rules={recurring.filter(inSpace)} pockets={spacePockets} onSave={saveRule} onDelete={deleteRule} onNeedPin={() => setSheet({ pin: 'recurring' })} onClose={() => setSheet(null)} />}
       {sheet === 'loans' && <LoansSheet loans={spaceLoans} pays={spaceLoanPays} pockets={spacePockets} onAdd={addLoan} onPay={addPay} onEdit={editLoan} onDropPay={dropPay} onDropLoan={dropLoan} onClose={() => setSheet(null)} />}
       {sheet === 'cats' && <ManageCats onAdd={addCat} onEdit={editCat} onDrop={dropCat} onClose={() => setSheet(null)} />}
-      {sheet === 'account' && <AccountSheet taken={rawPockets.map(p => p.name.trim().toLowerCase())} onSave={addAccount} onClose={() => setSheet(null)} />}
+      {sheet === 'account' && <AccountSheet pockets={rawPockets} biz={biz} onSave={addAccount} onClose={() => setSheet(null)} />}
       {sheet?.pin !== undefined && <Sheet onClose={() => setSheet(null)}><PinCheck hint="to show amounts" onOk={() => { setRevealed(true); setSheet(sheet.pin) }} /></Sheet>}
       {sheet?.report && <ReportSheet txs={spaceTxs} pockets={spacePockets} budgets={spaceBudgets} month={sheet.report} biz={biz} onClose={() => setSheet(null)} />}
       {sheet === 'space' && <Sheet onClose={() => setSheet(null)}>
